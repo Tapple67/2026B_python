@@ -10,7 +10,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 tokenizer =  AutoTokenizer.from_pretrained('jhgan/ko-sroberta-multitask') # 임베딩 모델과 동일
 splitter = RecursiveCharacterTextSplitter(
-    chunk_size=150 , chunk_overlap=25, separators=['\n\n','\n','.',' ','']
+    chunk_size=300 , chunk_overlap=30, separators=['\n','.',' ','']
 )
 # 0-1) 토큰나이즈/임베딩/평균풀링
 def get_embedding( chunks ) :
@@ -109,4 +109,20 @@ from langchain_core.prompts import ChatPromptTemplate
 #ChatPromptTemplate([('system','AI해야할것'),('human','질문')])
 rag_prompt = ChatPromptTemplate.from_messages([
     ("system","아래 참고 문서 만을 근거로 사용자의 [질문]에 정확하게 답변한다. 참고문서에 없는 내용은 추축하지 말고 '제공된 문서에서 관련정보를 찾을 수 없습니다. 라고 답변한다. [참고 문서]{content_text}" ),
-    ('human',"{contents}")])
+    ('human',"{contents}")
+])
+
+#2)체인 순서 정하기, 프롬포트 -> LLM -> 파싱
+from langchain_core.output_parsers import StrOutputParser
+lang_chain = rag_prompt | LLM | StrOutputParser()
+
+def rag_chain(contents):
+    results= search_chunks(contents)
+
+    content_text = ""
+    for r in results :
+        content_text += f"-[청크 {r['청크번호']} 유사도:{r['유사도']} 원문:{r['원문']}] \n"
+
+        #3
+    answer = lang_chain.invoke({'content_text':content_text, 'contents': contents})
+    return {'질문': contents, '답변': answer, '참고문서': results}

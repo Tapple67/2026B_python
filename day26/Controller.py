@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 router = APIRouter() #라우터 객체
-from Service import (ingest_doc, search_chunks, rag_gemini)
+from Service import (ingest_doc, rag_chain, search_chunks, rag_gemini)
 
 #4)
 @router.post("/chain")

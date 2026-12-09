@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>채용공고 RAG 질의응답</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: "Pretendard", "Malgun Gothic", sans-serif;
+    background: #f4f5f7; color: #222;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #777; font-size: 14px; margin-bottom: 20px; }
+
+  .card { background: #fff; border-radius: 12px; padding: 16px; margin-bottom: 16px;
+          box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+
+  /* 저장 영역 */
+  details summary { cursor: pointer; font-weight: 600; }
+  textarea { width: 100%; border: 1px solid #ddd; border-radius: 8px; padding: 10px;
+             font: inherit; resize: vertical; }
+  #ingestText { height: 140px; margin: 12px 0 8px; }
+
+  button { border: 0; border-radius: 8px; padding: 10px 18px; font: inherit; cursor: pointer;
+           background: #3b5bdb; color: #fff; white-space: nowrap; }
+  button:disabled { background: #aab4d8; cursor: default; }
+
+  /* 모드 선택 */
+  .modes { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+  .modes label { border: 1px solid #ccd; border-radius: 20px; padding: 6px 14px; cursor: pointer; font-size: 14px; }
+  .modes input { display: none; }
+  .modes input:checked + span { color: #3b5bdb; font-weight: 700; }
+
+  /* 대화 영역 */
+  #chat { min-height: 300px; max-height: 60vh; overflow-y: auto; padding: 4px; }
+  .msg { margin: 10px 0; display: flex; }
+  .msg.user { justify-content: flex-end; }
+  .bubble { max-width: 80%; padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; line-height: 1.5; }
+  .user .bubble { background: #3b5bdb; color: #fff; }
+  .bot .bubble { background: #f1f3f5; }
+  .bot .bubble.error { background: #ffe3e3; color: #c92a2a; }
+  .refs { margin-top: 8px; font-size: 13px; }
+  .refs summary { color: #555; font-weight: 400; }
+  .ref { border-left: 3px solid #3b5bdb; padding: 4px 8px; margin: 6px 0; background: #fff; }
+  .ref b { color: #3b5bdb; }
+
+  .ask { display: flex; gap: 8px; margin-top: 12px; }
+  #question { height: 48px; }
+  .status { font-size: 13px; color: #555; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>채용공고 RAG 질의응답</h1>
+  <div class="sub">FastAPI 서버(http://127.0.0.1:8000)의 /ingest · /search · /rag · /chain API를 호출해요.</div>
+
+  <!-- 1) 채용공고 저장 (/ingest) -->
+  <div class="card">
+    <details>
+      <summary>채용공고 원문 저장 (/ingest)</summary>
+      <textarea id="ingestText" placeholder="채용공고 원문을 붙여넣으세요"></textarea>
+      <button id="ingestBtn">저장</button>
+      <div class="status" id="ingestStatus"></div>
+    </details>
+  </div>
+
+  <!-- 2) 질문 -> 답변 -->
+  <div class="card">
+    <div class="modes">
+      <label><input type="radio" name="mode" value="rag" checked><span>RAG (/rag)</span></label>
+      <label><input type="radio" name="mode" value="chain"><span>체인 (/chain)</span></label>
+      <label><input type="radio" name="mode" value="search"><span>유사 청크만 (/search)</span></label>
+    </div>
+
+    <div id="chat"></div>
+
+    <div class="ask">
+      <textarea id="question" placeholder="질문을 입력하세요 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
+      <button id="askBtn">질문</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // [서버 주소] AppStart.py 의 host/port 와 맞춰요
+  const API = "http://127.0.0.1:8000";
+
+  const chat = document.getElementById("chat");
+  const question = document.getElementById("question");
+  const askBtn = document.getElementById("askBtn");
+
+  // [공통] POST {contents} 요청
+  async function post(path, contents) {
+    const res = await fetch(API + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents })
+    });
+    if (!res.ok) throw new Error(`서버 오류 ${res.status}`);
+    return res.json();
+  }
+
+  // [말풍선 추가] 텍스트는 textContent 로 넣어 HTML 주입을 막아요
+  function addMsg(who, text, isError) {
+    const row = document.createElement("div");
+    row.className = "msg " + who;
+    const bubble = document.createElement("div");
+    bubble.className = "bubble" + (isError ? " error" : "");
+    bubble.textContent = text;
+    row.appendChild(bubble);
+    chat.appendChild(row);
+    chat.scrollTop = chat.scrollHeight;
+    return bubble;
+  }
+
+  // [참고 청크 목록] 서비스가 돌려주는 {청크번호, 원문, 유사도} 배열을 표시
+  function addRefs(bubble, refs, open) {
+    if (!refs || refs.length === 0) return;
+    const box = document.createElement("details");
+    box.className = "refs";
+    box.open = open;
+    const sum = document.createElement("summary");
+    sum.textContent = `참고 문서 ${refs.length}건`;
+    box.appendChild(sum);
+    refs.forEach(r => {
+      const div = document.createElement("div");
+      div.className = "ref";
+      const head = document.createElement("b");
+      head.textContent = `청크 ${r["청크번호"]} · 유사도 ${Number(r["유사도"]).toFixed(3)}`;
+      div.appendChild(head);
+      div.appendChild(document.createElement("br"));
+      div.appendChild(document.createTextNode(r["원문"]));
+      box.appendChild(div);
+    });
+    bubble.appendChild(box);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  // [질문 전송]
+  async function ask() {
+    const text = question.value.trim();
+    if (!text) return;
+    const mode = document.querySelector('input[name="mode"]:checked').value;
+
+    addMsg("user", text);
+    question.value = "";
+    askBtn.disabled = true;
+    const bubble = addMsg("bot", "답변 생성 중...");
+
+    try {
+      const data = await post("/" + mode, text);
+      if (mode === "search") {
+        // /search 는 {질문, 결과} 형태
+        bubble.textContent = "유사한 청크 조회 결과예요.";
+        addRefs(bubble, data["결과"], true);
+      } else {
+        // /rag, /chain 은 {질문, 답변, 참고문서} 형태
+        bubble.textContent = data["답변"];
+        addRefs(bubble, data["참고문서"], false);
+      }
+    } catch (e) {
+      bubble.textContent = "요청 실패: " + e.message;
+      bubble.classList.add("error");
+    } finally {
+      askBtn.disabled = false;
+      question.focus();
+    }
+  }
+
+  askBtn.addEventListener("click", ask);
+  question.addEventListener("keydown", e => {
+    // [Enter 전송] 한글 조합 중(isComposing)에는 무시해서 마지막 글자가 중복 전송되지 않게 해요
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      ask();
+    }
+  });
+
+  // [채용공고 저장]
+  const ingestBtn = document.getElementById("ingestBtn");
+  const ingestStatus = document.getElementById("ingestStatus");
+  ingestBtn.addEventListener("click", async () => {
+    const text = document.getElementById("ingestText").value.trim();
+    if (!text) return;
+    ingestBtn.disabled = true;
+    ingestStatus.textContent = "저장 중...";
+    try {
+      const data = await post("/ingest", text);
+      ingestStatus.textContent = `저장 완료: ${data["저장건수"]}개 청크`;
+    } catch (e) {
+      ingestStatus.textContent = "저장 실패: " + e.message;
+    } finally {
+      ingestBtn.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
