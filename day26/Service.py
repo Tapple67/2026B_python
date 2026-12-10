@@ -126,3 +126,89 @@ def rag_chain(contents):
         #3
     answer = lang_chain.invoke({'content_text':content_text, 'contents': contents})
     return {'질문': contents, '답변': answer, '참고문서': results}
+
+#5) 랭그래프에서 사용할 도구 만들기
+from langchain_core.tools import tool # 랭그래프(에이전트) 에서 제공하는
+
+#5-1) 도구1 # LLM이 사용가능하도록 다양한 함수 /기능 제공 / MCP(다른서버 연결)
+
+@tool
+def search_rag(contents: str):
+    #! 중요 !!! # """LLM 이 해당 tool(도구) 사용해야하는 판단 근거 설명"""
+    """사내 규정, 사내 보안 수칙, 교환 및 반품 정책, 배송안내 등 내부 문서를 검색할 때 사용합니다."""
+    results = search_chunks(contents)
+    content_text = ""
+    for r in results :
+        if r['유사도'] >= 0.35:
+            content_text += f"-[청크 {r['청크번호']} 유사도:{r['유사도']} 원문:{r['원문']}] \n"
+    if content_text == "":
+        return "제공된 문서에서 관련 정보를 찾을 수 없습니다."
+    return content_text
+
+@tool
+def shipping_fee(order_amount:int, island):
+    """주문 금액(order_amount)과 제주/도서 산간 여부(island)를 받아 최종 배송비 계산 할때 사용합니다."""
+    base_free = 0 if order_amount >= 50000 else 3000
+    extra_fee = 3000 if island else 0
+    return f'총 배송비 {base_free + extra_fee }원(추가비용:{extra_fee}원)'
+
+@tool
+def calc_salary(annual_salary: int):
+    """연봉(만원 단위 정수, annual_salary)을 받아 예상 실수령 월급을 계산할 때 사용합니다."""
+    month = (annual_salary * 10000) / 12
+    pay = int(month * 0.9)
+    return f"예상 실수령 월급은 약 {pay:,}원입니다.)"
+
+
+### 여러가지 #tool(함수) 만들어서 LLM 해당 tool 사용해야할 이유/근거 명시 
+tools = [search_rag, shipping_fee, calc_salary]
+LLM_WITH_TOOLS = LLM.bind_tools(tools)
+
+
+
+
+
+#5-2 랭그래프 구성 
+#* (1) 상태 준비 : 현재 대화 상태 (state/ 여러툴 상태 공유) 받아 LLM 다음 행동 결정하는 노드
+from langchain_core.messages import SystemMessage
+def agent_node(state):
+    sys_msg = SystemMessage(content="""
+    사내 규정 및 고객 응대 AI 에이전트 입니다. 
+    질문에 답하기위해 필요한 도구 (search_rag, shipping_fee)를 적극 활용하고,
+    같은 도구를 반복 호출하지 말고, 검색 결과가 없으면 즉시 찾을 수 없다고 답변하세요.
+    문서 검색 결과가 없으면 추측 하지 말고 찾을 수 없다고 답변하세요. """)
+    response = LLM_WITH_TOOLS.invoke([sys_msg] + state['messages']) # 시스템 메시지와 누적된 대화내역 함께
+    return {"messages" : [response] } # LLM 응답 메세지를 messages 리스트에 추가한다.
+
+#* (2) 상태 배치
+from langgraph.graph import StateGraph, MessagesState
+workflow = StateGraph(MessagesState) #메시지 상태 구조를 사용하는 랭그래프 워크 플로우 객체 생성
+workflow.add_node('agent', agent_node) # agent 라는 이름으로 LLM 판단 하고 상태 그래프 등록
+
+#* (3) 툴 흐름 연결 
+from langgraph.prebuilt import ToolNode, tools_condition
+workflow.add_node('tools',ToolNode(tools))
+
+from langgraph.graph import START
+workflow.add_edge(START,'agent')
+workflow.add_conditional_edges('agent', tools_condition)
+workflow.add_edge('tools','agent') # tools 노드가 실행 이후 'agent' 순환 연결
+
+#* (4) 실행
+agent_graph = workflow.compile() # 정의된 플로우 컴파일
+
+#5-3)랭그래프 서비스 실행 
+from langchain_core.messages import HumanMessage
+def rag_agent(contents) : 
+    #5-2) 에서 정의한 그래프 플로우 사지고 LLM 시작
+    #agent_graph
+    result = agent_graph.invoke(
+        {"messages": [HumanMessage(content=contents)] },
+        config={"recursion_limit":15} #에이전트가 툴 사용하는 반복수 제한 5~10
+    )
+    #에이전트 여러번 실행 가능 하므로 [-1] 마지막의 답변만 반환 
+    answer = result['messages'][-1].content
+    if isinstance(answer,list):
+        answer = answer[0]['text']
+
+    return answer # 에이전트 여러번 실행 가능 하므로 [-1] 마지막의 답변만 반환

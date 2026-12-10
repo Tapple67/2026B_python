@@ -1,11 +1,16 @@
 from fastapi import APIRouter
 router = APIRouter() #라우터 객체
-from Service import (ingest_doc, rag_chain, search_chunks, rag_gemini)
+from Service import (ingest_doc, rag_agent, rag_chain, search_chunks, rag_gemini)
 
 #4)
 @router.post("/chain")
 async def search(body: dict) :
     return rag_chain(body['contents'])
+
+#5) 랭그래프
+@router.post("/agent")
+async def agent(body: dict) :
+    return rag_agent(body['contents'])
 
 
 
